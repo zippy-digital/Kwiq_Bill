@@ -1,22 +1,14 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 
-const PRODUCTION_URL = 'https://kwiq-bill.onrender.com';
-const LOCAL_URL = 'http://10.203.95.84:5001';
-
-// Toggle this to true when deploying the APK
-const IS_PRODUCTION = true;
-
-const BASE_URL = IS_PRODUCTION ? PRODUCTION_URL : LOCAL_URL;
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'http://129.121.73.113:5001';
 
 const API = axios.create({
   baseURL: BASE_URL,
-  timeout: 10000, // Increased to 10s for Render "cold starts"
+  timeout: 30000,
 });
 
-// For debugging: verify which URL is being used
-console.log(`[API] Initialized with baseURL: ${BASE_URL} (Mode: ${IS_PRODUCTION ? 'PROD' : 'LOCAL'})`);
+console.log(`[API] Initialized with baseURL: ${BASE_URL}`);
 
 
 // Attach token automatically
@@ -34,8 +26,7 @@ API.interceptors.response.use(
   async (error) => {
     if (error.response && error.response.status === 401) {
       console.warn('Unauthorized request - 401. Clearing token...');
-      await AsyncStorage.removeItem('token');
-      await AsyncStorage.removeItem('user');
+      await AsyncStorage.multiRemove(['token', 'user', 'auth_method']);
       // Note: We can't easily trigger a logout in AuthContext from here 
       // without a circular dependency or an event emitter.
       // But clearing storage will cause the next app reload or auth check to fail.
@@ -50,20 +41,12 @@ export const services = {
       const res = await API.post('/auth/login', data);
       return res.data;
     },
-    register: async (data) => {
-      const res = await API.post('/auth/register', data);
-      return res.data;
-    },
     getCurrentUser: async () => {
       const res = await API.get('/auth/me');
       return res.data;
     },
     logout: async () => {
       return true;
-    },
-    googleLogin: async (token) => {
-      const res = await API.post('/auth/google', { token });
-      return res.data;
     },
   },
   products: {
