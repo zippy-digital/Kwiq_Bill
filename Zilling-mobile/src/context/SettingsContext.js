@@ -4,7 +4,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 
 import { triggerAutoSave } from '../services/autosaveService';
-import services, { API } from '../services/api';
 
 const SettingsContext = createContext();
 
@@ -102,7 +101,8 @@ export const SettingsProvider = ({ children, user }) => {
             return len;
         } catch (e) {
             console.log("Queue Check Error:", e);
-            return 0;
+            setSyncStatus('Unable to check pending uploads');
+            throw e;
         }
     };
 
@@ -126,6 +126,7 @@ export const SettingsProvider = ({ children, user }) => {
     };
 
     const syncAllData = async (isManual = true) => {
+        if (!user || !user.id) return false;
         if (isManual) setLoading(true);
         setSyncStatus('Starting sync...');
         setIsUploading(true);
@@ -144,9 +145,18 @@ export const SettingsProvider = ({ children, user }) => {
                 qLen = await checkQueueStatus(); // Re-check after retry
             }
 
-            // 2. Fetch and apply new events (Drive Sync)
+            if (qLen > 0) {
+                setSyncStatus('Waiting for pending uploads...');
+                return false;
+            }
+
+            // 2. Fetch and apply new cloud events
             setSyncStatus('Checking for cloud updates...');
-            await SyncService.syncDown((msg) => setSyncStatus(msg));
+            const syncResult = await SyncService.syncDown((msg) => setSyncStatus(msg));
+            if (!syncResult.success) {
+                throw new Error(syncResult.error || 'Cloud sync failed');
+            }
+            await loadSettings();
 
             // 3. Retry Onboarding Sync if dirty (MongoDB)
             const dirtyFlag = await AsyncStorage.getItem('settings_dirty');
@@ -155,14 +165,11 @@ export const SettingsProvider = ({ children, user }) => {
                 const saved = await AsyncStorage.getItem('app_settings');
                 if (saved) {
                     const currentSettings = JSON.parse(saved);
-                    const onboardingData = {
-                        user: currentSettings.user,
-                        store: currentSettings.store,
-                        userEmail: user?.email || currentSettings.user?.email,
-                        onboardingCompletedAt: currentSettings.onboardingCompletedAt
-                    };
                     try {
-                        await services.settings.updateSettings(onboardingData);
+                        await SyncService.createAndUploadEvent(
+                            'SETTINGS_UPDATED',
+                            { settings: currentSettings }
+                        );
                         await AsyncStorage.setItem('settings_dirty', 'false');
                         setIsSettingsDirty(false);
                     } catch (e) {
@@ -183,7 +190,9 @@ export const SettingsProvider = ({ children, user }) => {
         } finally {
             setIsUploading(false);
             if (isManual) setLoading(false);
-            checkQueueStatus();
+            checkQueueStatus().catch(error => {
+                console.error('Upload queue refresh failed:', error);
+            });
         }
     };
 
@@ -192,7 +201,11 @@ export const SettingsProvider = ({ children, user }) => {
             setLoading(true);
             await loadSettings();
             await loadSyncTime();
-            await checkQueueStatus();
+            try {
+                await checkQueueStatus();
+            } catch (error) {
+                console.error('Initial upload queue check failed:', error);
+            }
 
             // Initial Sync: Blocking if user is logged in
             if (user && user.id) {
@@ -242,28 +255,15 @@ export const SettingsProvider = ({ children, user }) => {
 
             (async () => {
                 const portable = await ensurePortableSettings(newSettings);
-                const onboardingData = {
-                    user: portable.user,
-                    store: portable.store,
-                    userEmail: user?.email || portable.user?.email,
-                    onboardingCompletedAt: portable.onboardingCompletedAt
-                };
-
+                const { SyncService, EventTypes } = require('../services/OneWaySyncService');
                 try {
-                    await services.settings.updateSettings(onboardingData);
-                    AsyncStorage.setItem('settings_dirty', 'false');
+                    await SyncService.createAndUploadEvent(EventTypes.SETTINGS_UPDATED, { settings: portable });
+                    await AsyncStorage.setItem('settings_dirty', 'false');
                     setIsSettingsDirty(false);
                 } catch (err) {
-                    console.log('Background Sync to MongoDB failed (Keep Dirty):', err.message);
-                    AsyncStorage.setItem('settings_dirty', 'true');
+                    console.log('Background settings sync failed (Keep Dirty):', err.message);
+                    await AsyncStorage.setItem('settings_dirty', 'true');
                     setIsSettingsDirty(true);
-                }
-
-                if (user && user.id) {
-                    const { syncSettingsToDrive } = require('../services/googleDriveservices');
-                    syncSettingsToDrive(user, portable) // Use portable version here
-                        .then(success => console.log('Background: Drive Sync (Settings Update)', success ? 'Success' : 'Failed'))
-                        .catch(err => console.error('Background: Drive Sync Error:', err));
                 }
             })();
 
@@ -286,17 +286,15 @@ export const SettingsProvider = ({ children, user }) => {
             (async () => {
                 try {
                     if (user && user.id) {
-                        const { syncSettingsToDrive } = require('../services/googleDriveservices');
                         const isNewLogo = updated.store?.logo && (
                             updated.store.logo.startsWith('file://') ||
                             updated.store.logo.startsWith('data:image')
                         );
                         if (isNewLogo) setIsLogoUploading(true);
                         const portable = await ensurePortableSettings(updated);
-                        await syncSettingsToDrive(user, portable); // Use portable version here
+                        const { SyncService, EventTypes } = require('../services/OneWaySyncService');
+                        await SyncService.createAndUploadEvent(EventTypes.SETTINGS_UPDATED, { settings: portable });
                         setIsLogoUploading(false);
-
-                        await services.settings.updateSettings(portable);
                         console.log('[SettingsContext] Cloud sync completed.');
                     }
                 } catch (err) {
@@ -363,19 +361,14 @@ export const SettingsProvider = ({ children, user }) => {
 
     const syncToCloud = async () => {
         if (!user || !user.id) {
-            Alert.alert("Cloud Backup", "Please log in with Google to enable Cloud Backup.");
+            Alert.alert("Cloud Backup", "Please sign in with your account to enable cloud backup.");
             return false;
         }
         setIsUploading(true);
         try {
-            const { fetchAllTableData } = require('../services/database');
-            const { syncUserDataToDrive } = require('../services/googleDriveservices');
-
-            const allData = await fetchAllTableData();
-            allData.settings = [settings];
-
-            const success = await syncUserDataToDrive(user, allData);
-            return success;
+            const { SyncService } = require('../services/OneWaySyncService');
+            const result = await SyncService.uploadCurrentSnapshotToMongo();
+            return result.success === true;
         } catch (error) {
             console.error('Cloud Backup Error:', error);
             return false;

@@ -43,7 +43,7 @@ const DataSyncPage = ({ progressMessage, progressValue }) => {
                 {/* Text Content */}
                 <Text style={styles.title}>Aligning Your Data</Text>
                 <Text style={styles.subtitle}>
-                    We're securely restoring your store details, products, and sales history from the cloud.
+                    We're preparing your account and syncing your store data with MongoDB.
                 </Text>
 
                 {/* Progress Section */}
@@ -82,7 +82,7 @@ const DataSyncPage = ({ progressMessage, progressValue }) => {
                         <Text style={styles.tipTitle}>Security Note</Text>
                     </View>
                     <Text style={styles.tipText}>
-                        Your data is encrypted and backed up directly to your personal Google Drive account. Only you can access it.
+                        MongoDB is the cloud source of truth. This device keeps an offline copy for working without a connection.
                     </Text>
                 </View>
             </View>

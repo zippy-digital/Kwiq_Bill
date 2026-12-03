@@ -1,25 +1,23 @@
-const mongoose = require('mongoose');
 require('dotenv').config();
+const User = require('./src/models/userModel');
+const connectDB = require('./src/config/db');
+const { sequelize } = require('./src/config/database');
 
-const listUsers = async () => {
+(async () => {
     try {
-        await mongoose.connect(process.env.MONGO_URI);
-        const User = require('./src/models/userModel');
-
-        const allUsers = await User.find();
-        console.log(`Found ${allUsers.length} users:`);
-
-        allUsers.forEach((u, i) => {
-            console.log(`\n[${i + 1}] Email: ${u.email}`);
-            console.log(`    Name: ${u.name}`);
-            console.log(`    ID: ${u._id}`);
-            console.log(`    Created: ${u.createdAt}`);
+        await connectDB();
+        const users = await User.find();
+        console.log(`Found ${users.length} users:`);
+        users.forEach((user, index) => {
+            console.log(`\n[${index + 1}] Email: ${user.email}`);
+            console.log(`    Name: ${user.name}`);
+            console.log(`    ID: ${user.id}`);
+            console.log(`    Created: ${user.createdAt}`);
         });
-
-        await mongoose.connection.close();
-    } catch (err) {
-        console.error(err);
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    } finally {
+        await sequelize.close();
     }
-};
-
-listUsers();
+})();

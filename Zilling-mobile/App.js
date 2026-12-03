@@ -1,7 +1,5 @@
-import React, { useEffect } from 'react'; // Added useEffect
+import React from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import * as WebBrowser from 'expo-web-browser'; // Add this
-import { GoogleSignin } from '@react-native-google-signin/google-signin'; // Add this
 import AppNavigator from './src/navigation/AppNavigator';
 import { AuthProvider } from './src/context/AuthContext';
 import { ProductProvider } from './src/context/ProductContext';
@@ -12,17 +10,6 @@ import { SettingsProvider } from './src/context/SettingsContext';
 import { View, Text, StyleSheet, Pressable, Platform } from 'react-native';
 import { ExpenseProvider } from './src/context/ExpenseContext'
 import { ToastProvider } from './src/context/ToastContext';
-import { initializeDB } from './src/services/database';
-
-// Allows the auth session to close correctly on Android
-WebBrowser.maybeCompleteAuthSession();
-
-// Configure Google Sign-In outside the component to ensure it's ready immediately
-GoogleSignin.configure({
-  webClientId: "346340397259-6bimnha1f8j3u1tc0lmon55j398trdib.apps.googleusercontent.com",
-  offlineAccess: true,
-  scopes: ['profile', 'email', 'https://www.googleapis.com/auth/drive.file'],
-});
 
 // 1. Extract the inner stack that depends on User Data
 const AuthenticatedApp = () => {
@@ -48,11 +35,6 @@ const AuthenticatedApp = () => {
 };
 
 export default function App() {
-  // useEffect is no longer needed for configuration
-  useEffect(() => {
-    // initializeDB() is now called automatically in src/services/database.js
-  }, []);
-
   return (
     <SafeAreaProvider>
       <ToastProvider>

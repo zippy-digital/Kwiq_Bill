@@ -1,121 +1,62 @@
 const asyncHandler = require('express-async-handler');
+const Joi = require('joi');
 const User = require('../models/userModel');
 const generateToken = require('../utils/generateToken');
-const Joi = require('joi');
 
-// @desc    Auth user & get token (Deprecated)
-// @route   POST /auth/login
-// @access  Public
+const loginSchema = Joi.object({
+    email: Joi.string().trim().email().max(254).required(),
+    password: Joi.string().min(1).max(72).required()
+});
+
 const loginUser = asyncHandler(async (req, res) => {
-    res.status(400);
-    throw new Error('Email/Password login is no longer supported. Please use Google Login.');
-});
-
-// @desc    Register a new user (Deprecated)
-// @route   POST /auth/register
-// @access  Public
-const registerUser = asyncHandler(async (req, res) => {
-    res.status(400);
-    throw new Error('Registration via email/password is no longer supported. Please use Google Login.');
-});
-
-// @desc    Logout user / clear cookie
-// @route   POST /auth/logout
-// @access  Public
-const logoutUser = asyncHandler(async (req, res) => {
-    // Since we are using stateless JWT, mostly frontend just clears token.
-    // We can respond with a success message.
-    res.json({ message: 'Logged out successfully' });
-});
-
-// @desc    Google Login
-// @route   POST /auth/google
-// @access  Public
-const googleLogin = asyncHandler(async (req, res) => {
-    const { token } = req.body;
-    const { OAuth2Client } = require('google-auth-library');
-
-    if (!token) {
+    const { error, value } = loginSchema.validate(req.body, { abortEarly: false });
+    if (error) {
         res.status(400);
-        throw new Error('Google token is missing');
+        throw new Error('Enter a valid email address and password');
+    }
+    if (Buffer.byteLength(value.password, 'utf8') > 72) {
+        res.status(400);
+        throw new Error('Password is too long');
     }
 
-    const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
-
-    try {
-        console.log('Attempting to verify Google token...');
-        const ticket = await client.verifyIdToken({
-            idToken: token,
-            audience: [
-                process.env.GOOGLE_CLIENT_ID,
-                process.env.ANDROID_CLIENT_ID
-            ],
-        });
-
-        const payload = ticket.getPayload();
-        console.log('Google token verified successfully for:', payload.email);
-
-        const { name, email, sub: googleId } = payload;
-
-        let user = await User.findOne({ $or: [{ email }, { googleId }] });
-
-        if (user) {
-            console.log('Found existing user:', user.email);
-            if (!user.googleId) {
-                user.googleId = googleId;
-                await user.save();
-            }
-        } else {
-            console.log('Creating new user for:', email);
-            user = await User.create({
-                name,
-                email,
-                googleId,
-                password: '',
-                role: 'employee',
-            });
-        }
-
-        res.json({
-            user: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-            },
-            token: generateToken(user._id),
-        });
-
-    } catch (error) {
-        console.error('Google Auth Error Details:', error.message);
+    const email = value.email.toLowerCase();
+    const user = await User.findOne({ email });
+    if (!user || !user.password || !(await user.matchPassword(value.password))) {
         res.status(401);
-        throw new Error('Google authentication failed: ' + error.message);
+        throw new Error('Invalid email or password');
     }
-});
 
-// @desc    Get user profile
-// @route   GET /auth/me
-// @access  Private
-const getUserProfile = asyncHandler(async (req, res) => {
-    const user = await User.findById(req.user._id);
-
-    if (user) {
-        res.json({
+    res.json({
+        user: {
             id: user._id,
             name: user.name,
             email: user.email,
-            role: user.role,
-        });
-    } else {
+            role: user.role
+        },
+        token: generateToken(user._id)
+    });
+});
+
+const logoutUser = asyncHandler(async (req, res) => {
+    res.json({ message: 'Logged out successfully' });
+});
+
+const getUserProfile = asyncHandler(async (req, res) => {
+    if (!req.user) {
         res.status(404);
         throw new Error('User not found');
     }
+
+    res.json({
+        id: req.user._id,
+        name: req.user.name,
+        email: req.user.email,
+        role: req.user.role
+    });
 });
 
 module.exports = {
     loginUser,
-    registerUser,
     logoutUser,
-    getUserProfile,
-    googleLogin,
+    getUserProfile
 };

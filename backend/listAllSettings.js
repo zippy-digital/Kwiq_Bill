@@ -1,28 +1,24 @@
-const mongoose = require('mongoose');
 require('dotenv').config();
+const Settings = require('./src/models/settingsModel');
+const connectDB = require('./src/config/db');
+const { sequelize } = require('./src/config/database');
 
-const listAll = async () => {
+(async () => {
     try {
-        await mongoose.connect(process.env.MONGO_URI);
-        const Settings = require('./src/models/settingsModel');
-        const User = require('./src/models/userModel');
-
-        const allSettings = await Settings.find().populate('userId', 'email name');
-        console.log(`Found ${allSettings.length} settings records:`);
-
-        allSettings.forEach((s, i) => {
-            console.log(`\n[${i + 1}] User: ${s.userId?.email || 'Unknown'}`);
-            console.log(`    User ID: ${s.userId?._id || 'N/A'}`);
-            console.log(`    Store Name: ${s.store?.name || 'N/A'}`);
-            console.log(`    Legal Name: ${s.store?.legalName || 'N/A'}`);
-            console.log(`    Onboarding Complete: ${s.onboardingCompletedAt || 'No'}`);
-            console.log(`    Last Updated: ${s.updatedAt}`);
+        await connectDB();
+        const settings = await Settings.find();
+        console.log(`Found ${settings.length} settings records:`);
+        settings.forEach((item, index) => {
+            console.log(`\n[${index + 1}] User: ${item.userEmail || item.userId}`);
+            console.log(`    Store Name: ${item.store?.name || 'N/A'}`);
+            console.log(`    Legal Name: ${item.store?.legalName || 'N/A'}`);
+            console.log(`    Onboarding Complete: ${item.onboardingCompletedAt || 'No'}`);
+            console.log(`    Last Updated: ${item.updatedAt}`);
         });
-
-        await mongoose.connection.close();
-    } catch (err) {
-        console.error(err);
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    } finally {
+        await sequelize.close();
     }
-};
-
-listAll();
+})();

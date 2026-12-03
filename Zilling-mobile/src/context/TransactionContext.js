@@ -320,10 +320,15 @@ export const TransactionProvider = ({ children }) => {
 
     const clearAllTransactions = async () => {
         try {
-            // Use execSync for simple parameter-less statements to avoid potential binding issues
+            const invoicesToDelete = db.getAllSync('SELECT id FROM invoices');
             db.execSync('DELETE FROM invoices');
             setTransactions([]);
             triggerAutoSave();
+
+            const { SyncService, EventTypes } = require('../services/OneWaySyncService');
+            for (const invoice of invoicesToDelete) {
+                await SyncService.createAndUploadEvent(EventTypes.INVOICE_DELETED, { id: invoice.id });
+            }
         } catch (err) {
             console.error('Clear All Error:', err);
             throw err;

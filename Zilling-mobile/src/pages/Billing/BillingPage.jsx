@@ -821,7 +821,7 @@ export default function BillingPage({ navigation, route }) {
         loyaltyPointsEarned: currentBill.totals.pointsEarned || 0,
       };
 
-      // 1. Save Transaction (Drive Sync happens inside TransactionContext)
+      // 1. Save Transaction (cloud sync happens inside TransactionContext)
       let savedBill;
       if (currentBill.originalInvoiceId) {
         payload.id = currentBill.originalInvoiceId;

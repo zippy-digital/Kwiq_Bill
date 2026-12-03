@@ -36,8 +36,7 @@ const getInvoices = asyncHandler(async (req, res) => {
     if (search) {
         query.$or = [
             { customerName: { $regex: search, $options: 'i' } },
-            // If search is a valid ObjectId, search by ID
-            ...(mongoose.isValidObjectId(search) ? [{ _id: search }] : [])
+            ...(isUuid(search) ? [{ _id: search }] : [])
         ];
     }
 
@@ -74,8 +73,7 @@ const getInvoices = asyncHandler(async (req, res) => {
     const invoices = await Invoice.find(query)
         .sort({ date: -1 })
         .limit(Number(limit))
-        .skip((Number(page) - 1) * Number(limit))
-        .populate('userId', 'name');
+        .skip((Number(page) - 1) * Number(limit));
 
     // Transform response
     const response = invoices.map(inv => ({
@@ -93,7 +91,7 @@ const getInvoices = asyncHandler(async (req, res) => {
         type: inv.type,
         balance: inv.balance || 0,
         isLocked: inv.isLocked || false,
-        cashierName: inv.userId ? (inv.userId.name || 'Unknown') : 'System',
+        cashierName: req.user.name || 'Unknown',
         internalNotes: inv.internalNotes,
         items: inv.items,
         tax: inv.totals?.totalTax || 0,
@@ -174,7 +172,7 @@ const updateInvoice = asyncHandler(async (req, res) => {
 
     // Update Customer Stats if status changed or balance changed
     if (invoice.customerId) {
-        const customer = await Customer.findOne({ _id: invoice.customerId, userId: req.user._id });
+        const customer = await findOwnedCustomer(invoice.customerId, req.user._id);
         if (customer) {
             // Case 1: Status changed to Cancelled
             if (status === 'Cancelled' && oldStatus !== 'Cancelled') {
@@ -281,7 +279,7 @@ const getInvoiceById = asyncHandler(async (req, res) => {
 // @access  Private
 const createInvoice = asyncHandler(async (req, res) => {
     const schema = Joi.object({
-        customerId: Joi.string().allow('').optional(), // ObjectId as string or empty
+        customerId: Joi.string().allow('').optional(),
         customerName: Joi.string().required(),
         date: Joi.date().required(),
         type: Joi.string().allow('').optional(),
@@ -426,7 +424,7 @@ const createInvoice = asyncHandler(async (req, res) => {
     };
 
     if (customerId) {
-        const customer = await Customer.findOne({ _id: customerId, userId: req.user._id });
+        const customer = await findOwnedCustomer(customerId, req.user._id);
         if (customer) {
             buyerInfo.name = customer.fullName || customerName;
             buyerInfo.address = customer.address ? Object.values(customer.address).filter(Boolean).join(', ') : '';
@@ -452,6 +450,10 @@ const createInvoice = asyncHandler(async (req, res) => {
             roundOff,
             grandTotal: calcTotal
         },
+        subtotal,
+        tax,
+        discount,
+        total: calcTotal,
         // Legacy flat fields for backward compatibility if needed, removing them now as they are not in schema
         // grossTotal, itemDiscount, subtotal, tax, discount, additionalCharges, roundOff, total: calcTotal,
 
@@ -467,7 +469,7 @@ const createInvoice = asyncHandler(async (req, res) => {
 
     // Update Customer Stats if customerId exists (and user owns the customer)
     if (customerId) {
-        const customer = await Customer.findOne({ _id: customerId, userId: req.user._id });
+        const customer = await findOwnedCustomer(customerId, req.user._id);
         if (customer) {
             customer.totalSpent += calcTotal;
             customer.totalVisits += 1;
@@ -487,10 +489,10 @@ const createInvoice = asyncHandler(async (req, res) => {
         customerName: invoice.customerName,
         date: invoice.date,
         items: invoice.items,
-        subtotal: invoice.subtotal,
-        tax: invoice.tax,
-        discount: invoice.discount,
-        total: invoice.total,
+        subtotal,
+        tax,
+        discount,
+        total: calcTotal,
         status: invoice.status,
         paymentMethod: invoice.paymentMethod,
         type: invoice.type,
@@ -525,7 +527,7 @@ const deleteInvoice = asyncHandler(async (req, res) => {
 
         // Update customer stats if customer exists and user owns it
         if (invoice.customerId) {
-            const customer = await Customer.findOne({ _id: invoice.customerId, userId: req.user._id });
+            const customer = await findOwnedCustomer(invoice.customerId, req.user._id);
             if (customer) {
                 customer.totalSpent = Math.max(0, customer.totalSpent - invoice.total);
                 customer.totalVisits = Math.max(0, customer.totalVisits - 1);
@@ -575,7 +577,7 @@ const bulkDeleteInvoices = asyncHandler(async (req, res) => {
 
             // Update customer
             if (invoice.customerId) {
-                const customer = await Customer.findOne({ _id: invoice.customerId, userId: req.user._id });
+                const customer = await findOwnedCustomer(invoice.customerId, req.user._id);
                 if (customer) {
                     customer.totalSpent = Math.max(0, customer.totalSpent - invoice.total);
                     customer.totalVisits = Math.max(0, customer.totalVisits - 1);
@@ -623,7 +625,7 @@ const restoreInvoice = asyncHandler(async (req, res) => {
 
         // Restore customer stats
         if (invoice.customerId) {
-            const customer = await Customer.findOne({ _id: invoice.customerId, userId: req.user._id });
+            const customer = await findOwnedCustomer(invoice.customerId, req.user._id);
             if (customer) {
                 customer.totalSpent += invoice.total;
                 customer.totalVisits += 1;
@@ -673,33 +675,41 @@ const getInvoiceStats = asyncHandler(async (req, res) => {
         match.status = status;
     }
 
-    const stats = await Invoice.aggregate([
-        { $match: match },
-        {
-            $group: {
-                _id: null,
-                totalSales: { $sum: '$total' },
-                totalInvoices: { $sum: 1 },
-                avgOrderValue: { $avg: '$total' },
-                outstandingAmount: {
-                    $sum: { $cond: [{ $ne: ['$status', 'PAID'] }, '$balance', 0] }
-                },
-                paidCount: { $sum: { $cond: [{ $eq: ['$status', 'PAID'] }, 1, 0] } },
-                cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'CANCELLED'] }, 1, 0] } }
-            }
-        }
-    ]);
-
-    const byMethod = await Invoice.aggregate([
-        { $match: match },
-        { $group: { _id: '$paymentMethod', totalAmount: { $sum: '$total' }, count: { $sum: 1 } } }
-    ]);
+    const invoices = await Invoice.find(match);
+    const totalSales = invoices.reduce((sum, invoice) => sum + (Number(invoice.total) || 0), 0);
+    const summary = {
+        totalSales,
+        totalInvoices: invoices.length,
+        avgOrderValue: invoices.length ? totalSales / invoices.length : 0,
+        outstandingAmount: invoices.reduce((sum, invoice) =>
+            sum + (invoice.status !== 'PAID' ? Number(invoice.balance) || 0 : 0), 0),
+        paidCount: invoices.filter(invoice => invoice.status === 'PAID').length,
+        cancelledCount: invoices.filter(invoice => invoice.status === 'CANCELLED').length
+    };
+    const methods = new Map();
+    for (const invoice of invoices) {
+        const key = invoice.paymentMethod || null;
+        const entry = methods.get(key) || { _id: key, totalAmount: 0, count: 0 };
+        entry.totalAmount += Number(invoice.total) || 0;
+        entry.count += 1;
+        methods.set(key, entry);
+    }
 
     res.json({
-        summary: stats[0] || { totalSales: 0, totalInvoices: 0, avgOrderValue: 0, outstandingAmount: 0 },
-        byMethod
+        summary,
+        byMethod: [...methods.values()]
     });
 });
+
+function isUuid(value) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function findOwnedCustomer(customerId, userId) {
+    return isUuid(String(customerId || ''))
+        ? Customer.findOne({ _id: customerId, userId })
+        : Promise.resolve(null);
+}
 
 module.exports = {
     getInvoices,

@@ -3,451 +3,174 @@ const Invoice = require('../models/invoiceModel');
 const Expense = require('../models/expenseModel');
 const Customer = require('../models/customerModel');
 const Product = require('../models/productModel');
-const mongoose = require('mongoose');
 
-// Helper to build date match
-const buildDateMatch = (userId, startDate, endDate) => {
-    const match = { userId: new mongoose.Types.ObjectId(userId) };
+const dateQuery = (userId, startDate, endDate) => {
+    const query = { userId };
     if (startDate || endDate) {
-        match.date = {};
-        if (startDate) match.date.$gte = new Date(startDate);
-        if (endDate) match.date.$lte = new Date(endDate);
+        query.date = {};
+        if (startDate) query.date.$gte = new Date(startDate);
+        if (endDate) query.date.$lte = new Date(endDate);
     }
-    return match;
+    return query;
+};
+const total = (rows, field) => rows.reduce((sum, row) => sum + (Number(row[field]) || 0), 0);
+const withinDates = (row, startDate, endDate) => {
+    const date = new Date(row.date).getTime();
+    return (!startDate || date >= new Date(startDate).getTime()) &&
+        (!endDate || date <= new Date(endDate).getTime());
+};
+const dailyTrend = rows => {
+    const days = new Map();
+    for (const invoice of rows) {
+        const key = new Date(invoice.date).toISOString().slice(0, 10);
+        days.set(key, (days.get(key) || 0) + (Number(invoice.total) || 0));
+    }
+    return [...days.entries()].sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, value]) => ({ date, value }));
 };
 
-// Helper to get daily trend for a specific field/model
-const getDailyTrend = async (model, match, field = 'total', days = 14) => { // Fetch 7 visible + 7 previous for sparkline smoothening/context if needed
-    const trend = await model.aggregate([
-        { $match: match },
-        {
-            $group: {
-                _id: { $dateToString: { format: "%Y-%m-%d", date: "$date" } },
-                value: { $sum: `$${field}` }
-            }
-        },
-        { $sort: { _id: 1 } }
-    ]);
-
-    // Fill missing dates
-    const result = [];
-    const endDate = match.date?.$lte ? new Date(match.date.$lte) : new Date();
-    // Default to last 7 days if no range
-
-    // Simple mapping for now: just return the data points we have, 
-    // frontend can handle gaps or we fill them here.
-    return trend.map(t => ({ date: t._id, value: t.value }));
-};
-
-// @desc    Get dashboard stats (Enhanced with Sparklines & Comparisons)
-// @route   GET /reports/dashboard
-// @access  Private
 const getDashboardStats = asyncHandler(async (req, res) => {
-    const userId = req.user._id;
     const { startDate, endDate } = req.query;
-
-    const dateMatch = buildDateMatch(userId, startDate, endDate);
-
-    // Previous Period Logic
-    // Previous Period Logic
-    let prevMatch;
+    const [allInvoices, allExpenses] = await Promise.all([
+        Invoice.find({ userId: req.user._id }),
+        Expense.find({ userId: req.user._id })
+    ]);
+    const invoices = allInvoices.filter(row => withinDates(row, startDate, endDate));
+    const expenses = allExpenses.filter(row => withinDates(row, startDate, endDate));
+    let previousInvoices = [];
+    let previousExpenses = [];
     if (startDate && endDate) {
         const start = new Date(startDate);
-        const end = new Date(endDate);
-        const duration = end - start;
-        const prevEndDate = new Date(start.getTime() - 1);
-        const prevStartDate = new Date(prevEndDate.getTime() - duration);
-        prevMatch = buildDateMatch(userId, prevStartDate.toISOString(), prevEndDate.toISOString());
-    } else {
-        // "All Time" case (or no specific range provided)
-        // Previous period for "All Time" is logically 0 or undefined.
-        // We set a match that returns nothing to ensure prev = 0.
-        prevMatch = { _id: new mongoose.Types.ObjectId() }; // Impossible ID match
+        const duration = new Date(endDate).getTime() - start.getTime();
+        const previousEnd = new Date(start.getTime() - 1);
+        const previousStart = new Date(previousEnd.getTime() - duration);
+        previousInvoices = allInvoices.filter(row => withinDates(row, previousStart, previousEnd));
+        previousExpenses = allExpenses.filter(row => withinDates(row, previousStart, previousEnd));
     }
-
-    // Parallel Aggregation
-    const [
-        currentSalesResult, prevSalesResult,
-        currentOrders, prevOrders,
-        currentExpensesResult, prevExpensesResult,
-        salesTrend,
-        paidOrders
-    ] = await Promise.all([
-        Invoice.aggregate([{ $match: dateMatch }, { $group: { _id: null, total: { $sum: "$total" } } }]),
-        Invoice.aggregate([{ $match: prevMatch }, { $group: { _id: null, total: { $sum: "$total" } } }]),
-        Invoice.countDocuments(dateMatch),
-        Invoice.countDocuments(prevMatch),
-        Expense.aggregate([{ $match: dateMatch }, { $group: { _id: null, total: { $sum: "$amount" } } }]),
-        Expense.aggregate([{ $match: prevMatch }, { $group: { _id: null, total: { $sum: "$amount" } } }]),
-        getDailyTrend(Invoice, dateMatch, 'total'),
-        Invoice.countDocuments({ ...dateMatch, status: 'Paid' })
-    ]);
-
-    const salesVal = currentSalesResult[0]?.total || 0;
-    const expenseVal = currentExpensesResult[0]?.total || 0;
-    const profitVal = salesVal - expenseVal;
-
-    // Ratios (Out of 100%)
-    // Sales: Profit Margin %
-    const salesRatio = salesVal > 0 ? (profitVal / salesVal) * 100 : 0;
-
-    // Orders: Completion Rate (Paid Orders / Total Orders)
-    const ordersRatio = currentOrders > 0 ? (paidOrders / currentOrders) * 100 : 0;
-
-    // Expenses: Expense Ratio (Expenses / Sales)
-    // If expenses > sales, max at 100 for display safety
-    const expensesRatio = salesVal > 0 ? Math.min(100, (expenseVal / salesVal) * 100) : (expenseVal > 0 ? 100 : 0);
-
-    const stats = {
-        sales: {
-            value: salesVal,
-            prev: prevSalesResult[0]?.total || 0,
-            change: parseFloat(salesRatio.toFixed(1)),
-            sparkline: salesTrend
-        },
-        orders: {
-            value: currentOrders || 0,
-            prev: prevOrders || 0,
-            change: parseFloat(ordersRatio.toFixed(1))
-        },
-        expenses: {
-            value: expenseVal,
-            prev: prevExpensesResult[0]?.total || 0,
-            change: parseFloat(expensesRatio.toFixed(1))
-        },
-        netProfit: {
-            value: profitVal,
-            prev: (prevSalesResult[0]?.total || 0) - (prevExpensesResult[0]?.total || 0),
-            change: parseFloat(salesRatio.toFixed(1)) // Reuse Profit Margin
-        },
+    const sales = total(invoices, 'total');
+    const expenseTotal = total(expenses, 'amount');
+    const previousSales = total(previousInvoices, 'total');
+    const previousExpenseTotal = total(previousExpenses, 'amount');
+    const profit = sales - expenseTotal;
+    const paidCount = invoices.filter(row => row.status === 'PAID').length;
+    const profitMargin = sales > 0 ? profit / sales * 100 : 0;
+    const expenseRatio = sales > 0 ? Math.min(100, expenseTotal / sales * 100) : (expenseTotal > 0 ? 100 : 0);
+    res.json({
+        sales: { value: sales, prev: previousSales, change: Number(profitMargin.toFixed(1)), sparkline: dailyTrend(invoices) },
+        orders: { value: invoices.length, prev: previousInvoices.length, change: invoices.length ? Number((paidCount / invoices.length * 100).toFixed(1)) : 0 },
+        expenses: { value: expenseTotal, prev: previousExpenseTotal, change: Number(expenseRatio.toFixed(1)) },
+        netProfit: { value: profit, prev: previousSales - previousExpenseTotal, change: Number(profitMargin.toFixed(1)) },
         aov: {
-            value: currentOrders > 0 ? salesVal / currentOrders : 0,
-            prev: prevOrders > 0 ? (prevSalesResult[0]?.total || 0) / prevOrders : 0,
+            value: invoices.length ? sales / invoices.length : 0,
+            prev: previousInvoices.length ? previousSales / previousInvoices.length : 0,
             change: 0
         }
-    };
-
-    // No longer calculating trends here, as we are sending specific Ratios calculated above.
-    // Object.keys(stats).forEach... removed.
-
-    res.json(stats);
-});
-
-// @desc    Get Customer Metrics (New vs Returning, CLV)
-// @route   GET /reports/customers
-// @access  Private
-const getCustomerMetrics = asyncHandler(async (req, res) => {
-    const userId = req.user._id;
-    const { startDate, endDate } = req.query;
-    const match = buildDateMatch(userId, startDate, endDate);
-
-    // 1. New Customers: Created within range
-    // 2. Returning Customers: Placed order in range AND have > 1 order total (simplified)
-    // For MVP efficiency:
-    // "New" = First invoice within date range.
-    // "Returning" = Invoice in range, but first invoice was BEFORE start date.
-
-    // Actually, simpler:
-    // Get all invoices in range. Group by customerId.
-    // Check min(date) for each customerId globally.
-
-    // Let's stick to simple aggregates for speed:
-    // Total Unique Customers in Period
-    const uniqueCustomersInPeriod = await Invoice.distinct('customerId', match);
-    const totalCustomersInPeriod = uniqueCustomersInPeriod.length;
-
-    // To differentiate New vs Returning properly requires looking up Customer creation date or history.
-    // We'll use Customer model 'createdAt' for "New" approximation.
-    const customerDateMatch = { userId: new mongoose.Types.ObjectId(userId) };
-    if (startDate) customerDateMatch.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate || Date.now()) };
-
-    const newCustomersCount = await Customer.countDocuments(customerDateMatch);
-    const returningCustomersCount = Math.max(0, totalCustomersInPeriod - newCustomersCount);
-
-    // CLV: Total Revenue / Total Unique Customers (All Time)
-    // Or CLV in Period: Revenue / Customers
-    const totalRevenueResult = await Invoice.aggregate([
-        { $match: match },
-        { $group: { _id: null, total: { $sum: "$total" } } }
-    ]);
-    const revenue = totalRevenueResult[0]?.total || 0;
-    const clv = totalCustomersInPeriod > 0 ? revenue / totalCustomersInPeriod : 0;
-
-    res.json({
-        newCustomers: newCustomersCount,
-        returningCustomers: returningCustomersCount,
-        repeatRate: totalCustomersInPeriod > 0 ? (returningCustomersCount / totalCustomersInPeriod) * 100 : 0,
-        clv
     });
 });
 
-// @desc    Get financials  
-// @route   GET /reports/financials
-// @access  Private
-const getFinancials = asyncHandler(async (req, res) => {
-    const userId = req.user._id;
+const getCustomerMetrics = asyncHandler(async (req, res) => {
     const { startDate, endDate } = req.query;
+    const invoices = (await Invoice.find(dateQuery(req.user._id, startDate, endDate)))
+        .filter(row => withinDates(row, startDate, endDate));
+    const customerIds = new Set(invoices.map(row => row.customerId).filter(Boolean).map(String));
+    const customers = await Customer.find({ userId: req.user._id });
+    const newCustomers = customers.filter(customer =>
+        (!startDate || new Date(customer.createdAt) >= new Date(startDate)) &&
+        (!endDate || new Date(customer.createdAt) <= new Date(endDate))
+    ).length;
+    const returning = Math.max(0, customerIds.size - newCustomers);
+    const revenue = total(invoices, 'total');
+    res.json({
+        newCustomers,
+        returningCustomers: returning,
+        repeatRate: customerIds.size ? returning / customerIds.size * 100 : 0,
+        clv: customerIds.size ? revenue / customerIds.size : 0
+    });
+});
 
-    const invoiceMatch = buildDateMatch(userId, startDate, endDate);
-    const expenseMatch = { userId: new mongoose.Types.ObjectId(userId) };
-    if (startDate || endDate) {
-        expenseMatch.date = {};
-        if (startDate) expenseMatch.date.$gte = new Date(startDate);
-        if (endDate) expenseMatch.date.$lte = new Date(endDate);
-    }
-
-    const [salesResult, expensesResult, countResult] = await Promise.all([
-        Invoice.aggregate([
-            { $match: invoiceMatch },
-            { $group: { _id: null, total: { $sum: "$total" }, count: { $sum: 1 } } }
-        ]),
-        Expense.aggregate([
-            { $match: expenseMatch },
-            { $group: { _id: null, total: { $sum: "$amount" } } }
-        ]),
-        Invoice.countDocuments(invoiceMatch) // Use match with date for count
+const getFinancials = asyncHandler(async (req, res) => {
+    const { startDate, endDate } = req.query;
+    const [invoices, expenses] = await Promise.all([
+        Invoice.find(dateQuery(req.user._id, startDate, endDate)),
+        Expense.find(dateQuery(req.user._id, startDate, endDate))
     ]);
-
-    const totalSales = salesResult[0] ? salesResult[0].total : 0;
-    const totalOrders = countResult; // This is now filtered
-    const totalExpenses = expensesResult[0] ? expensesResult[0].total : 0;
-
-    const avgOrderValue = totalOrders > 0 ? totalSales / totalOrders : 0;
-    const netProfit = totalSales - totalExpenses;
-
+    const filteredInvoices = invoices.filter(row => withinDates(row, startDate, endDate));
+    const filteredExpenses = expenses.filter(row => withinDates(row, startDate, endDate));
+    const totalSales = total(filteredInvoices, 'total');
+    const totalExpenses = total(filteredExpenses, 'amount');
     res.json({
         totalSales,
-        totalOrders,
-        avgOrderValue,
+        totalOrders: filteredInvoices.length,
+        avgOrderValue: filteredInvoices.length ? totalSales / filteredInvoices.length : 0,
         totalExpenses,
-        netProfit
+        netProfit: totalSales - totalExpenses
     });
 });
 
-
-// @desc    Get Sales Trend (Comparison Support)
-// @route   GET /reports/sales-trend
-// @access  Private
 const getSalesTrend = asyncHandler(async (req, res) => {
-    const userId = req.user._id;
     const { startDate, endDate } = req.query;
-    const match = buildDateMatch(userId, startDate, endDate);
-
-    const trend = await Invoice.aggregate([
-        { $match: match },
-        {
-            $group: {
-                _id: { $dateToString: { format: "%Y-%m-%d", date: "$date" } },
-                sales: { $sum: "$total" },
-                orders: { $sum: 1 },
-                profit: { $sum: { $subtract: ["$total", { $ifNull: ["$totalCost", 0] }] } } // Needs cost logic if available
-            }
-        },
-        { $sort: { _id: 1 } },
-        {
-            $project: {
-                date: "$_id",
-                sales: 1,
-                orders: 1,
-                _id: 0
-            }
-        }
-    ]);
-
-    res.json(trend);
-});
-
-// @desc    Get Payment Methods
-// @route   GET /reports/payment-methods
-// @access  Private
-const getPaymentMethods = asyncHandler(async (req, res) => {
-    const userId = req.user._id;
-    const { startDate, endDate } = req.query;
-    const match = buildDateMatch(userId, startDate, endDate);
-
-    const stats = await Invoice.aggregate([
-        { $match: match },
-        {
-            $group: {
-                _id: "$paymentMethod",
-                value: { $sum: "$total" },
-                count: { $sum: 1 }
-            }
-        },
-        {
-            $project: {
-                name: { $ifNull: ["$_id", "Other"] },
-                value: 1,
-                count: 1,
-                _id: 0
-            }
-        },
-        { $sort: { value: -1 } }
-    ]);
-    res.json(stats);
-});
-
-// @desc    Get Top Products/Categories/Brands
-// @route   GET /reports/top-products
-// @access  Private
-const getTopProducts = asyncHandler(async (req, res) => {
-    const userId = req.user._id;
-    const { startDate, endDate, groupBy = 'product' } = req.query; // product, category, brand
-    const match = buildDateMatch(userId, startDate, endDate);
-
-    // Grouping Field Selection
-    let groupId;
-    let localField = "_id";
-    let foreignField = "_id";
-    let lookupFrom = "products";
-    let lookupAs = "info";
-    let nameField = "$info.name";
-
-    if (groupBy === 'category') {
-        // Group by product Category first?
-        // Actually Invoice items stores productId. Product has category.
-        // We need to look up first.
-        const results = await Invoice.aggregate([
-            { $match: match },
-            { $unwind: "$items" },
-            {
-                $lookup: {
-                    from: "products",
-                    localField: "items.productId",
-                    foreignField: "_id",
-                    as: "product"
-                }
-            },
-            { $unwind: "$product" },
-            {
-                $group: {
-                    _id: "$product.category",
-                    revenue: { $sum: "$items.total" },
-                    quantity: { $sum: "$items.quantity" },
-                    cost: { $sum: { $multiply: ["$items.quantity", { $ifNull: ["$product.costPrice", 0] }] } }
-                }
-            },
-            {
-                $project: {
-                    name: "$_id",
-                    revenue: 1,
-                    quantity: 1,
-                    margin: { $subtract: ["$revenue", "$cost"] },
-                    _id: 0
-                }
-            },
-            { $sort: { revenue: -1 } },
-            { $limit: 20 }
-        ]);
-        return res.json(results);
-
-    } else if (groupBy === 'brand') {
-        const results = await Invoice.aggregate([
-            { $match: match },
-            { $unwind: "$items" },
-            {
-                $lookup: {
-                    from: "products",
-                    localField: "items.productId",
-                    foreignField: "_id",
-                    as: "product"
-                }
-            },
-            { $unwind: "$product" },
-            {
-                $group: {
-                    _id: "$product.brand",
-                    revenue: { $sum: "$items.total" },
-                    quantity: { $sum: "$items.quantity" },
-                    cost: { $sum: { $multiply: ["$items.quantity", { $ifNull: ["$product.costPrice", 0] }] } }
-                }
-            },
-            {
-                $project: {
-                    name: { $ifNull: ["$_id", "Unknown Brand"] },
-                    revenue: 1,
-                    quantity: 1,
-                    margin: { $subtract: ["$revenue", "$cost"] },
-                    _id: 0
-                }
-            },
-            { $sort: { revenue: -1 } },
-            { $limit: 20 }
-        ]);
-        return res.json(results);
+    const rows = (await Invoice.find(dateQuery(req.user._id, startDate, endDate)))
+        .filter(row => withinDates(row, startDate, endDate));
+    const grouped = new Map();
+    for (const invoice of rows) {
+        const date = new Date(invoice.date).toISOString().slice(0, 10);
+        const point = grouped.get(date) || { date, sales: 0, orders: 0 };
+        point.sales += Number(invoice.total) || 0;
+        point.orders += 1;
+        grouped.set(date, point);
     }
-
-    // Default: Group by Product
-    const topProducts = await Invoice.aggregate([
-        { $match: match },
-        { $unwind: "$items" },
-        {
-            $group: {
-                _id: "$items.productId",
-                quantity: { $sum: "$items.quantity" },
-                revenue: { $sum: "$items.total" }
-            }
-        },
-        {
-            $lookup: {
-                from: "products",
-                localField: "_id",
-                foreignField: "_id",
-                as: "productInfo"
-            }
-        },
-        { $unwind: { path: "$productInfo", preserveNullAndEmptyArrays: true } },
-        {
-            $project: {
-                name: { $ifNull: ["$productInfo.name", "Unknown Product"] },
-                quantity: 1,
-                revenue: 1,
-                costPrice: { $ifNull: ["$productInfo.costPrice", 0] }
-            }
-        },
-        {
-            $addFields: {
-                totalCost: { $multiply: ["$quantity", "$costPrice"] }
-            }
-        },
-        {
-            $addFields: {
-                marginValue: { $subtract: ["$revenue", "$totalCost"] }
-            }
-        },
-        {
-            $addFields: {
-                marginPercent: {
-                    $cond: [
-                        { $gt: ["$revenue", 0] },
-                        { $multiply: [{ $divide: ["$marginValue", "$revenue"] }, 100] },
-                        0
-                    ]
-                }
-            }
-        },
-        { $sort: { revenue: -1 } },
-        { $limit: 50 },
-        {
-            $project: {
-                name: 1,
-                quantity: 1,
-                revenue: 1,
-                marginPercent: 1,
-                marginValue: 1,
-                _id: 0
-            }
-        }
-    ]);
-    res.json(topProducts);
+    res.json([...grouped.values()].sort((a, b) => a.date.localeCompare(b.date)));
 });
 
-module.exports = {
-    getDashboardStats,
-    getFinancials,
-    getSalesTrend,
-    getPaymentMethods,
-    getTopProducts,
-    getCustomerMetrics
-};
+const getPaymentMethods = asyncHandler(async (req, res) => {
+    const { startDate, endDate } = req.query;
+    const rows = (await Invoice.find(dateQuery(req.user._id, startDate, endDate)))
+        .filter(row => withinDates(row, startDate, endDate));
+    const grouped = new Map();
+    for (const row of rows) {
+        const name = row.paymentMethod || 'Other';
+        const entry = grouped.get(name) || { name, value: 0, count: 0 };
+        entry.value += Number(row.total) || 0;
+        entry.count += 1;
+        grouped.set(name, entry);
+    }
+    res.json([...grouped.values()].sort((a, b) => b.value - a.value));
+});
 
+const getTopProducts = asyncHandler(async (req, res) => {
+    const { startDate, endDate, groupBy = 'product' } = req.query;
+    const invoices = (await Invoice.find(dateQuery(req.user._id, startDate, endDate)))
+        .filter(row => withinDates(row, startDate, endDate));
+    const products = await Product.find({ userId: req.user._id });
+    const productMap = new Map(products.map(product => [String(product.id), product]));
+    const grouped = new Map();
+    for (const invoice of invoices) {
+        for (const item of invoice.items || []) {
+            const product = productMap.get(String(item.productId));
+            const key = groupBy === 'category' ? (product?.category || 'Unknown Category')
+                : groupBy === 'brand' ? (product?.brand || 'Unknown Brand')
+                    : String(item.productId || item.name);
+            const entry = grouped.get(key) || {
+                name: groupBy === 'product' ? (product?.name || item.name || 'Unknown Product') : key,
+                quantity: 0, revenue: 0, cost: 0
+            };
+            const quantity = Number(item.quantity) || 0;
+            const revenue = Number(item.total) || quantity * (Number(item.rate ?? item.price) || 0);
+            entry.quantity += quantity;
+            entry.revenue += revenue;
+            entry.cost += quantity * (Number(product?.costPrice) || 0);
+            grouped.set(key, entry);
+        }
+    }
+    const results = [...grouped.values()].map(item => {
+        if (groupBy === 'product') {
+            const marginValue = item.revenue - item.cost;
+            return { name: item.name, quantity: item.quantity, revenue: item.revenue,
+                marginValue, marginPercent: item.revenue > 0 ? marginValue / item.revenue * 100 : 0 };
+        }
+        return { name: item.name, quantity: item.quantity, revenue: item.revenue, margin: item.revenue - item.cost };
+    }).sort((a, b) => b.revenue - a.revenue).slice(0, groupBy === 'product' ? 50 : 20);
+    res.json(results);
+});
+
+module.exports = { getDashboardStats, getFinancials, getSalesTrend, getPaymentMethods, getTopProducts, getCustomerMetrics };

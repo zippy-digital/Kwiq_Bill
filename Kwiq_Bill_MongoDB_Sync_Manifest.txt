@@ -1,0 +1,19 @@
+Kwiq Bill - MongoDB Sync Manifest
+=================================
+
+MongoDB is the cloud source of truth. SQLite remains the local cache for offline work.
+Authenticated mobile clients synchronize account data through the backend's /sync API.
+
+Synchronized data:
+- Products, stock, and variants
+- Customers, balances, loyalty points, and preferences
+- Invoices, payments, and invoice status
+- Expenses and expense adjustments
+- Store and invoice settings
+
+The backend stores per-user records and an idempotent event log. New accounts are
+initialized from the local device snapshot at first sign-in. Account creation is
+performed by an administrator on the backend host; public registration is disabled.
+
+Local exports remain available as device/file backups. The app does not import
+previous third-party cloud backups.

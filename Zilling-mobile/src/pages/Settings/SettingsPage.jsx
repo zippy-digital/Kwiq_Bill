@@ -107,8 +107,11 @@ const SettingsPage = ({ navigation }) => {
           text: "Logout",
           style: "destructive",
           onPress: async () => {
-            await logout();
-            // Navigation reset is handled by AuthStack usually, but ensures safety
+            try {
+              await logout();
+            } catch (error) {
+              Alert.alert('Sync Still Pending', error.message || 'Please sync your changes before logging out.');
+            }
           }
         }
       ]
@@ -129,7 +132,7 @@ const SettingsPage = ({ navigation }) => {
     };
     setIsSaving(true);
     try {
-      // saveFullSettings handles: Local DB, MongoDB, and Settings Drive Sync
+      // saveFullSettings handles local storage and cloud sync.
       await saveFullSettings(payload);
 
       setUnsavedChanges(false);
@@ -615,7 +618,7 @@ const SettingsPage = ({ navigation }) => {
                     <Text style={{ fontSize: 12, color: '#1e40af', fontWeight: '600' }}>Cloud Sync Active</Text>
                   </View>
                   <Text style={{ fontSize: 11, color: '#3b82f6', marginTop: 4 }}>
-                    These details are securely saved to your local device and synced to your cloud account (MongoDB & Drive) when you save.
+                    These details are saved on this device and synced with MongoDB.
                   </Text>
                 </View>
               </View>
@@ -1159,7 +1162,7 @@ const SettingsPage = ({ navigation }) => {
               </View>
               <View style={styles.cardPadding}>
                 <Text style={styles.sectionDesc}>
-                  Secure your data by syncing with Google Drive. Access your information across multiple devices and never lose a single invoice.
+                  Sync your data with MongoDB and access it across devices. The app keeps an offline copy on this device.
                 </Text>
 
                 <TouchableOpacity
@@ -1195,7 +1198,7 @@ const SettingsPage = ({ navigation }) => {
                       {isUploading ? (
                         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                           <ActivityIndicator size="small" color="#3b82f6" style={{ marginRight: 6 }} />
-                          <Text style={{ color: '#3b82f6', fontWeight: '600' }}>Syncing to Drive...</Text>
+                          <Text style={{ color: '#3b82f6', fontWeight: '600' }}>Syncing to MongoDB...</Text>
                         </View>
                       ) : (
                         <Text style={styles.uploadValue}>Idle</Text>
@@ -1276,14 +1279,14 @@ const SettingsPage = ({ navigation }) => {
                     <View style={styles.dangerZone}>
                       <Text style={styles.dangerTitle}>Advanced Recovery</Text>
                       <Text style={[styles.helperText, { marginBottom: 12, fontSize: 11 }]}>
-                        Force Re-sync clears your local meta-data and attempts to rebuild your database by re-importing every event from Google Drive. Use this only if you notice missing data or sync errors.
+                        Force Re-sync reloads your local cache from MongoDB and applies any newer cloud events. Use this only if you notice missing data or sync errors.
                       </Text>
 
                       <TouchableOpacity
                         onPress={() => {
                           Alert.alert(
                             "Force Full Re-sync?",
-                            "This will clear local sync history and re-download all events from Drive. Your local data will be updated to match the Cloud exactly.",
+                            "This will rebuild your local cache from MongoDB and reapply newer cloud events.",
                             [
                               { text: "Cancel", style: "cancel" },
                               {

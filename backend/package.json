@@ -6,8 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
-    "build": "echo 'Build complete'",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "create-user": "node scripts/createUser.js",
+    "db:migrate": "node scripts/migrate.js",
+    "build": "node scripts/checkSyntax.js",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
@@ -21,16 +23,16 @@
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "express-async-handler": "^1.2.0",
-    "google-auth-library": "^10.5.0",
     "helmet": "^8.1.0",
     "html2canvas": "^1.4.1",
     "joi": "^18.0.2",
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.0.0",
-    "mongoose": "^9.0.1",
     "morgan": "^1.10.1",
     "multer": "^1.4.5-lts.1",
-    "multer-storage-cloudinary": "^2.2.1"
+    "multer-storage-cloudinary": "^2.2.1",
+    "pg": "^8.23.1",
+    "sequelize": "^6.37.8"
   },
   "devDependencies": {
     "nodemon": "^3.1.11"

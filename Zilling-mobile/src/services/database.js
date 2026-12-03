@@ -194,11 +194,12 @@ export const fetchAllTableData = async () => {
       products: db.getAllSync('SELECT * FROM products'),
       invoices: db.getAllSync('SELECT * FROM invoices'),
       expenses: db.getAllSync('SELECT * FROM expenses'),
+      expense_adjustments: db.getAllSync('SELECT * FROM expense_adjustments'),
       settings: [settings],
     };
   } catch (error) {
     console.error("Error fetching table data:", error);
-    return { customers: [], products: [], invoices: [], expenses: [], settings: [] };
+    throw error;
   }
 };
 

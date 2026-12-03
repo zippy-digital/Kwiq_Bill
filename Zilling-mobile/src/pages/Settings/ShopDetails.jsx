@@ -97,9 +97,9 @@ const ShopDetails = () => {
         setSaving(true);
         try {
             const finalSettings = {
-                ...settings,
+                ...(settings || {}),
                 store: {
-                    ...settings.store,
+                    ...(settings?.store || {}),
                     name: formData.storeName,
                     legalName: formData.legalName,
                     businessType: formData.businessType,
@@ -107,7 +107,7 @@ const ShopDetails = () => {
                     email: formData.email,
                     website: formData.website,
                     address: {
-                        ...settings.store.address,
+                        ...(settings?.store?.address || {}),
                         street: formData.street,
                         area: formData.area,
                         city: formData.city,
@@ -117,15 +117,17 @@ const ShopDetails = () => {
                     gstin: formData.gstin,
                 },
                 tax: {
-                    ...settings.tax,
+                    ...(settings?.tax || {}),
                     gstEnabled: formData.gstEnabled,
                 },
                 user: {
+                    ...(settings?.user || {}),
                     fullName: formData.fullName,
                     mobile: formData.mobile,
                     email: formData.userEmail,
                     role: formData.role,
                     consent: {
+                        ...(settings?.user?.consent || {}),
                         analytics: formData.consentAnalytics,
                         contact: formData.consentContact,
                     },

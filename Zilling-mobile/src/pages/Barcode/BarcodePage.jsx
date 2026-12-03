@@ -1,4 +1,3 @@
-import { Audio } from 'expo-av';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import {
@@ -31,6 +30,7 @@ import {
 } from 'lucide-react-native';
 // import Barcode from 'react-native-barcode-svg'; // Commented out in original
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import { useAudioPlayer } from 'expo-audio';
 import { useProducts } from '../../context/ProductContext';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -60,26 +60,7 @@ export default function BarcodePage() {
   const [permission, requestPermission] = useCameraPermissions();
   const [isScanning, setIsScanning] = useState(false);
   const [scanned, setScanned] = useState(false);
-  const [sound, setSound] = useState();
-
-  useEffect(() => {
-    async function loadSound() {
-      try {
-        if (!Audio) return;
-        // Reverting to remote URL (Preloaded for performance) as Base64 was unreliable
-        const { sound: s } = await Audio.Sound.createAsync(
-          { uri: 'https://www.soundjay.com/buttons/beep-01a.mp3' }
-        );
-        setSound(s);
-      } catch (e) {
-        console.log('Failed to preload sound (ignore if offline)', e.message);
-      }
-    }
-    loadSound();
-    return () => {
-      if (sound) sound.unloadAsync();
-    };
-  }, []);
+  const sound = useAudioPlayer('https://www.soundjay.com/buttons/beep-01a.mp3', { downloadFirst: true });
 
   useEffect(() => {
     console.log('[DEBUG] BarcodePage mounted successfully');
@@ -141,9 +122,8 @@ export default function BarcodePage() {
 
   const playScanSound = async () => {
     try {
-      if (sound) {
-        await sound.replayAsync();
-      }
+      await sound.seekTo(0);
+      sound.play();
     } catch (error) {
       console.log('Sound playback failed', error);
     }

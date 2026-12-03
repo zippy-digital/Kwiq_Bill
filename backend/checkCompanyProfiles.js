@@ -1,39 +1,20 @@
-const mongoose = require('mongoose');
-const dotenv = require('dotenv');
-const path = require('path');
+require('dotenv').config();
+const Settings = require('./src/models/settingsModel');
+const connectDB = require('./src/config/db');
+const { sequelize } = require('./src/config/database');
 
-// Load env vars
-dotenv.config({ path: path.join(__dirname, '.env') });
-
-const checkData = async () => {
+(async () => {
     try {
-        await mongoose.connect(process.env.MONGO_URI);
-        console.log('Connected to MongoDB');
-
-        const db = mongoose.connection.db;
-        const collection = db.collection('companyprofiles');
-
-        const count = await collection.countDocuments();
-        console.log(`Found ${count} records in 'companyprofiles'`);
-
-        const records = await collection.find({ $or: [{ onboardingCompletedAt: { $exists: true } }, { "store.name": { $ne: "My Billing Co." } }] }).toArray();
-
-        if (records.length > 0) {
-            console.log(`\nFound ${records.length} records with data:`);
-            records.forEach(r => {
-                console.log(`- User: ${r.userEmail} (${r.userId}) | Completed: ${r.onboardingCompletedAt ? 'YES' : 'NO'}`);
-                if (r.onboardingCompletedAt) {
-                    console.log(JSON.stringify(r, null, 2));
-                }
-            });
-        } else {
-            console.log('No completed profiles found in DB.');
+        await connectDB();
+        const profiles = await Settings.find();
+        console.log(`Found ${profiles.length} settings profiles.`);
+        for (const profile of profiles) {
+            console.log(`- ${profile.userEmail || profile.userId} | Store: ${profile.store?.name || 'N/A'} | Onboarding: ${profile.onboardingCompletedAt || 'No'}`);
         }
-
-        await mongoose.disconnect();
-    } catch (err) {
-        console.error('Error:', err.message);
+    } catch (error) {
+        console.error(`Profile check failed: ${error.message}`);
+        process.exitCode = 1;
+    } finally {
+        await sequelize.close();
     }
-};
-
-checkData();
+})();

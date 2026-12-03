@@ -330,7 +330,7 @@ const ExpenseModal = ({ isOpen, onClose, expense = null }) => {
                         disabled={isSubmitting}
                     >
                         {isSubmitting ? (
-                            <Text style={styles.saveBtnText}>Syncing to Drive...</Text>
+                            <Text style={styles.saveBtnText}>Syncing to MongoDB...</Text>
                         ) : (
                             <Text style={styles.saveBtnText}>{isEditMode ? 'Update Expense' : 'Save Expense'}</Text>
                         )}
@@ -339,7 +339,7 @@ const ExpenseModal = ({ isOpen, onClose, expense = null }) => {
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 12 }}>
                         <Cloud size={10} color="#94a3b8" />
                         <Text style={{ fontSize: 10, color: '#94a3b8', fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                            Encrypted & Synced to Google Drive
+                            Expense data syncs with MongoDB
                         </Text>
                     </View>
                 </View>

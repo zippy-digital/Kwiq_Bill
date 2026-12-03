@@ -2,7 +2,6 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Platform, Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { syncUserDataToDrive } from './googleDriveservices';
 
 const STORAGE_KEY_BACKUP_URI = '@kwiqbilling_backup_uri';
 const STORAGE_KEY_FILE_URIS = '@kwiqbilling_file_uris';
@@ -13,15 +12,7 @@ let isRequestingPermission = false;
 export const exportToDeviceFolders = async (allData, user = null, options = {}) => {
     const { isAutoSave = false } = options;
     try {
-        // --- 1. Cloud Sync (Auto) ---
-        if (user && user.id) {
-            console.log("Starting Auto-Sync to Drive...");
-            syncUserDataToDrive(user, allData).then(res => {
-                if (res) console.log("Drive Sync Completed.");
-            }).catch(e => console.error("Drive Sync Failed:", e));
-        }
-
-        // --- 2. Local Device Backup ---
+        // --- Local Device Backup ---
         const tables = Object.keys(allData);
         const SAF = FileSystem.StorageAccessFramework;
 
@@ -111,7 +102,7 @@ export const exportToDeviceFolders = async (allData, user = null, options = {}) 
             }
         }
 
-        // 3. Fallback: Sharing (Master Backup JSON) - ONLY show if it's a manual export, not background auto-save
+        // Fallback: Sharing (Master Backup JSON) - only for manual exports
         if (!isAutoSave) {
             console.log("Using Sharing Fallback...");
             const masterBackupUri = FileSystem.cacheDirectory + (user ? `KwiqBilling_Backup_${user.id}.json` : 'KwiqBilling_Master_Backup.json');

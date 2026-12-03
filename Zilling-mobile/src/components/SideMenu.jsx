@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
     View, Text, StyleSheet, Animated, Dimensions, Pressable,
-    TouchableWithoutFeedback, Platform, StatusBar, ScrollView, TouchableOpacity, Image
+    TouchableWithoutFeedback, Platform, StatusBar, ScrollView, TouchableOpacity, Image, Alert
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { ScanBarcode, Receipt, FileText, PieChart, X, Users, LogOut, ChevronRight, Package, Settings, Trash2 } from 'lucide-react-native';
@@ -10,6 +10,14 @@ import { useSettings } from '../context/SettingsContext';
 
 const { width, height } = Dimensions.get('window');
 const MENU_WIDTH = width * 0.82;
+
+const handleLogout = async (logout) => {
+    try {
+        await logout();
+    } catch (error) {
+        Alert.alert('Sync Still Pending', error.message || 'Please sync your changes before logging out.');
+    }
+};
 
 const MENU_ITEMS = [
     { id: 'Invoices', label: 'History & Invoices', icon: FileText, color: '#000' },
@@ -116,7 +124,7 @@ const SideMenu = ({ isOpen, onClose }) => {
                 <View style={styles.drawerFooter}>
                     <TouchableOpacity
                         activeOpacity={0.8}
-                        onPress={() => { onClose(); logout(); }}
+                        onPress={() => { onClose(); handleLogout(logout); }}
                         style={styles.logoutBtn}
                     >
                         <Text style={styles.logoutText}>SIGN OUT ACCOUNT</Text>

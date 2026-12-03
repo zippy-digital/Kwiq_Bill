@@ -1,12 +1,21 @@
 import { db, clearDatabase } from './database';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
-import { getAccessToken, getOrCreateFolder, uploadFileToFolder, fetchWithTimeout } from './googleDriveservices';
+import { API } from './api';
+import { fetchAllTableData } from './database';
 
 const PROCESSED_EVENTS_KEY = 'processed_events_ids';
 const PENDING_UPLOAD_QUEUE_KEY = 'pending_upload_queue';
 const LAST_SYNCED_KEY = 'last_synced_timestamp';
 const DEVICE_ID_KEY = 'device_unique_id';
+const MONGO_MIGRATION_KEY = 'mongo_migration_complete';
+let queueWorkChain = Promise.resolve();
+
+const serializeQueueWork = work => {
+    const result = queueWorkChain.then(work, work);
+    queueWorkChain = result.then(() => undefined, () => undefined);
+    return result;
+};
 
 // Event Types
 export const EventTypes = {
@@ -25,21 +34,122 @@ export const EventTypes = {
     INVOICE_STATUS_UPDATED: 'INVOICE_STATUS_UPDATED',
     PRODUCT_DELETED: 'PRODUCT_DELETED',
     PRODUCT_STOCK_ADJUSTED: 'PRODUCT_STOCK_ADJUSTED',
+    SETTINGS_UPDATED: 'SETTINGS_UPDATED',
+};
+
+const restoreMongoSnapshotToLocal = async (snapshot) => {
+    const records = snapshot || {};
+    const customers = Array.isArray(records.customers) ? records.customers : [];
+    const products = Array.isArray(records.products) ? records.products : [];
+    const invoices = Array.isArray(records.invoices) ? records.invoices : [];
+    const expenses = Array.isArray(records.expenses) ? records.expenses : [];
+    const adjustments = Array.isArray(records.expense_adjustments) ? records.expense_adjustments : [];
+
+    await db.withTransactionAsync(async () => {
+        await db.execAsync(`
+            DELETE FROM expense_adjustments;
+            DELETE FROM invoices;
+            DELETE FROM expenses;
+            DELETE FROM customers;
+            DELETE FROM products;
+        `);
+
+        for (const customer of customers) {
+            await db.runAsync(
+                `INSERT OR REPLACE INTO customers
+                 (id, name, phone, email, type, gstin, address, source, tags, loyaltyPoints, notes, created_at, updated_at, amountPaid, whatsappOptIn, smsOptIn, outstanding)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    String(customer.id), customer.name || '', customer.phone || '', customer.email || '',
+                    customer.type || customer.customerType || 'Individual', customer.gstin || '',
+                    typeof customer.address === 'string' ? customer.address : JSON.stringify(customer.address || {}),
+                    customer.source || '', Array.isArray(customer.tags) ? customer.tags.join(',') : (customer.tags || ''),
+                    Number(customer.loyaltyPoints || 0), customer.notes || '', customer.created_at || customer.createdAt || null,
+                    customer.updated_at || customer.updatedAt || null, Number(customer.amountPaid || 0),
+                    customer.whatsappOptIn ? 1 : 0, customer.smsOptIn ? 1 : 0, Number(customer.outstanding || 0)
+                ]
+            );
+        }
+
+        for (const product of products) {
+            await db.runAsync(
+                `INSERT OR REPLACE INTO products
+                 (id, name, sku, category, price, cost_price, stock, min_stock, unit, tax_rate, variants, variant, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    String(product.id), product.name || '', product.sku || '', product.category || '',
+                    Number(product.price || 0), Number(product.cost_price || product.costPrice || 0),
+                    Number(product.stock || 0), Number(product.min_stock || product.minStock || 0),
+                    product.unit || 'pc', Number(product.tax_rate || product.taxRate || 0),
+                    typeof product.variants === 'string' ? product.variants : JSON.stringify(product.variants || []),
+                    product.variant || '', product.created_at || product.createdAt || null,
+                    product.updated_at || product.updatedAt || null
+                ]
+            );
+        }
+
+        for (const invoice of invoices) {
+            await db.runAsync(
+                `INSERT OR REPLACE INTO invoices
+                 (id, customer_id, customer_name, date, type, items, subtotal, tax, discount, total, status, payments, grossTotal, itemDiscount, additionalCharges, roundOff, amountReceived, internalNotes, taxType, weekly_sequence, created_at, updated_at, loyalty_points_redeemed, loyalty_points_earned, loyalty_points_discount, is_deleted)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    String(invoice.id), invoice.customer_id || invoice.customerId || '',
+                    invoice.customer_name || invoice.customerName || 'Guest', invoice.date || null,
+                    invoice.type || invoice.invoiceType || 'Sales',
+                    typeof invoice.items === 'string' ? invoice.items : JSON.stringify(invoice.items || []),
+                    Number(invoice.subtotal || 0), Number(invoice.tax || 0), Number(invoice.discount || 0),
+                    Number(invoice.total || 0), invoice.status || 'Paid',
+                    typeof invoice.payments === 'string' ? invoice.payments : JSON.stringify(invoice.payments || []),
+                    Number(invoice.grossTotal || 0), Number(invoice.itemDiscount || 0),
+                    Number(invoice.additionalCharges || 0), Number(invoice.roundOff || 0),
+                    Number(invoice.amountReceived || 0), invoice.internalNotes || '', invoice.taxType || 'intra',
+                    Number(invoice.weekly_sequence || 1), invoice.created_at || invoice.createdAt || null,
+                    invoice.updated_at || invoice.updatedAt || null,
+                    Number(invoice.loyalty_points_redeemed || 0), Number(invoice.loyalty_points_earned || 0),
+                    Number(invoice.loyalty_points_discount || 0), Number(invoice.is_deleted || 0)
+                ]
+            );
+        }
+
+        for (const expense of expenses) {
+            await db.runAsync(
+                `INSERT OR REPLACE INTO expenses
+                 (id, title, amount, category, date, payment_method, receipt_url, tags, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    String(expense.id), expense.title || '', Number(expense.amount || 0),
+                    expense.category || '', expense.date || null,
+                    expense.payment_method || expense.paymentMethod || 'Cash',
+                    expense.receipt_url || expense.receiptUrl || '',
+                    typeof expense.tags === 'string' ? expense.tags : JSON.stringify(expense.tags || []),
+                    expense.created_at || expense.createdAt || null, expense.updated_at || expense.updatedAt || null
+                ]
+            );
+        }
+
+        for (const adjustment of adjustments) {
+            await db.runAsync(
+                `INSERT OR REPLACE INTO expense_adjustments (id, expense_id, delta, reason, created_at)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [
+                    adjustment.id || null, adjustment.expense_id || adjustment.expenseId || '',
+                    Number(adjustment.delta || 0), adjustment.reason || '', adjustment.created_at || null
+                ]
+            );
+        }
+    });
+
+    const settings = Array.isArray(records.settings) ? records.settings[0] : records.settings;
+    if (settings && typeof settings === 'object') {
+        await AsyncStorage.setItem('app_settings', JSON.stringify(settings));
+    }
 };
 
 /**
  * Sync Service responsible for Event Sourcing logic.
  */
 export const SyncService = {
-
-    /**
-     * Initialize or verify folder structure
-     */
-    async getEventsFolderId(accessToken) {
-        const rootId = await getOrCreateFolder(accessToken, 'Kwiqbill');
-        const eventsId = await getOrCreateFolder(accessToken, 'events', rootId);
-        return eventsId;
-    },
 
     /**
      * Get or Create Unique Device ID
@@ -53,10 +163,122 @@ export const SyncService = {
         return deviceId;
     },
 
+    async isMongoMigrationComplete() {
+        return (await AsyncStorage.getItem(MONGO_MIGRATION_KEY)) === 'true';
+    },
+
+    async initializeForUser(onProgress = () => { }) {
+        const statusResponse = await API.get('/sync/status');
+        const status = statusResponse.data;
+        const locallyMigrated = await this.isMongoMigrationComplete();
+
+        if (status.migrated) {
+            if (!locallyMigrated) {
+                const stateResponse = await API.get('/sync/state');
+                if (!stateResponse.data.migrated) {
+                    throw new Error('MongoDB migration status is inconsistent');
+                }
+                await restoreMongoSnapshotToLocal(stateResponse.data.snapshot);
+                await AsyncStorage.setItem(MONGO_MIGRATION_KEY, 'true');
+                if (stateResponse.data.migratedAt) {
+                    await AsyncStorage.setItem(LAST_SYNCED_KEY, stateResponse.data.migratedAt);
+                }
+                await this.retryQueue();
+            }
+            return { restoredFromMongo: true };
+        }
+
+        onProgress('Setting up your MongoDB account...', 0.2);
+        const snapshot = await fetchAllTableData();
+        const migrationResponse = await API.post('/sync/migration', snapshot);
+        await AsyncStorage.setItem(MONGO_MIGRATION_KEY, 'true');
+        if (migrationResponse.data.migratedAt) {
+            await AsyncStorage.setItem(LAST_SYNCED_KEY, migrationResponse.data.migratedAt);
+        }
+
+        await this.retryQueue();
+        return { initialized: true, counts: migrationResponse.data.counts };
+    },
+
+    async uploadCurrentSnapshotToMongo() {
+        const snapshot = await fetchAllTableData();
+        const response = await API.post('/sync/migration', snapshot);
+        return response.data;
+    },
+
+    async syncDownFromMongo(onProgress = () => { }) {
+        try {
+            const processedIdsString = await AsyncStorage.getItem(PROCESSED_EVENTS_KEY);
+            const processedIds = processedIdsString ? JSON.parse(processedIdsString) : [];
+            const processedSet = new Set(processedIds);
+            let since = await AsyncStorage.getItem(LAST_SYNCED_KEY);
+            let cursor = null;
+            let processedCount = 0;
+            let latestTimestamp = since;
+            let pausedForPendingUploads = false;
+
+            if (await this.getPendingQueueLength()) {
+                return {
+                    success: false,
+                    processedCount: 0,
+                    failures: 1,
+                    error: 'Pending uploads must finish before downloading cloud changes'
+                };
+            }
+
+            onProgress('Fetching MongoDB updates...');
+            do {
+                const response = await API.get('/sync/events', {
+                    params: { since: since || undefined, after: cursor || undefined }
+                });
+                const { events, nextCursor } = response.data;
+
+                for (const event of events || []) {
+                    if (processedSet.has(event.eventId)) continue;
+                    if (await this.getPendingQueueLength()) {
+                        pausedForPendingUploads = true;
+                        break;
+                    }
+
+                    if (event.type === 'SNAPSHOT_IMPORTED') {
+                        const stateResponse = await API.get('/sync/state');
+                        await restoreMongoSnapshotToLocal(stateResponse.data.snapshot);
+                    } else {
+                        await this.applyEvent(event);
+                    }
+                    processedIds.push(event.eventId);
+                    processedSet.add(event.eventId);
+                    processedCount += 1;
+                    if (!latestTimestamp || new Date(event.createdAt) > new Date(latestTimestamp)) {
+                        latestTimestamp = event.createdAt;
+                    }
+                }
+
+                await AsyncStorage.setItem(PROCESSED_EVENTS_KEY, JSON.stringify(processedIds));
+                if (pausedForPendingUploads) break;
+                cursor = nextCursor;
+            } while (cursor);
+
+            if (latestTimestamp && latestTimestamp !== since) {
+                await AsyncStorage.setItem(LAST_SYNCED_KEY, latestTimestamp);
+            }
+
+            onProgress(`MongoDB sync complete. Applied ${processedCount} updates.`);
+            return { success: true, processedCount, failures: 0 };
+        } catch (error) {
+            console.error('[Sync] MongoDB Sync Down Error:', error);
+            return { success: false, processedCount: 0, failures: 1, error: error.message };
+        }
+    },
+
     /**
      * Create and Dispatch an Event
      */
     async createAndUploadEvent(type, payload) {
+        return serializeQueueWork(() => this.dispatchEvent(type, payload));
+    },
+
+    async dispatchEvent(type, payload) {
         const eventId = Crypto.randomUUID();
         const timestamp = new Date().toISOString();
         const deviceId = await this.getDeviceId();
@@ -75,255 +297,29 @@ export const SyncService = {
 
         // 1. Save to local queue first (Optimistic approach / Offline support)
         await this.addToQueue({ fileName, content: envelope });
-
-        // 2. Try to upload immediately - with a racing timeout to prevent UI hanging
-        try {
-            const uploadPromise = (async () => {
-                const accessToken = await getAccessToken();
-                if (!accessToken) throw new Error("No access token");
-
-                const folderId = await this.getEventsFolderId(accessToken);
-                await uploadFileToFolder(accessToken, folderId, fileName, JSON.stringify(envelope));
-
-                // If successful, remove from queue
-                await this.removeFromQueue(eventId);
-                console.log(`[Sync] Event uploaded successfully: ${fileName}`);
-                return true;
-            })();
-
-            const timeoutPromise = new Promise((_, reject) =>
-                setTimeout(() => reject(new Error("Upload Timeout")), 8000)
-            );
-
-            return await Promise.race([uploadPromise, timeoutPromise]);
-        } catch (error) {
-            console.log(`[Sync] Upload delayed/failed (Offline or Timeout): ${error.message}`);
+        if (await this.getPendingQueueLength() > 1) {
             return false;
         }
+
+        if (await this.isMongoMigrationComplete()) {
+            try {
+                await API.post('/sync/events', envelope);
+                await this.removeFromQueue(eventId);
+                return true;
+            } catch (error) {
+                console.warn(`[Sync] MongoDB event upload queued: ${error.message}`);
+                return false;
+            }
+        }
+
+        return false;
     },
 
     /**
      * "Turn Sync On" - Fetch, Filter, Apply
      */
     async syncDown(onProgress = () => { }) {
-        try {
-            const updateStatus = (msg) => {
-                console.log(`[Sync] ${msg}`);
-                onProgress(msg);
-            };
-
-            updateStatus('Starting Sync Down...');
-            const accessToken = await getAccessToken();
-            if (!accessToken) return { success: false, processedCount: 0, failures: 1, error: "No Access Token" };
-
-
-            const folderId = await this.getEventsFolderId(accessToken);
-            if (!folderId) return { success: false, processedCount: 0, failures: 1, error: "No Folder ID" };
-
-            // 1. List all files in events folder
-            updateStatus('Fetching cloud updates...');
-
-            // OPTIMIZATION: Use Incremental Sync by filtering by createdTime
-            const lastSyncTime = await AsyncStorage.getItem(LAST_SYNCED_KEY);
-            let timeFilter = "";
-            if (lastSyncTime) {
-                // Formatting for Google Drive RFC 3339
-                const date = new Date(lastSyncTime);
-                timeFilter = ` and createdTime > '${date.toISOString()}'`;
-                console.log(`[Sync] Performing incremental sync since: ${date.toISOString()}`);
-            }
-
-            let allFiles = [];
-            let nextPageToken = null;
-            // Fetch all pages of files
-            do {
-                const query = `'${folderId}' in parents and trashed=false${timeFilter}`;
-                // OPTIMIZATION: only fetch necessary fields
-                const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&orderBy=name&pageSize=1000&fields=nextPageToken,files(id,name)${nextPageToken ? `&pageToken=${nextPageToken}` : ''}`;
-
-                try {
-                    const res = await fetchWithTimeout(url, {
-                        headers: { Authorization: `Bearer ${accessToken}` }
-                    });
-
-                    if (!res.ok) {
-                        const errorText = await res.text();
-                        console.error(`[Sync] Google Drive API Error (${res.status}):`, errorText);
-                        return { success: false, processedCount: 0, failures: 1, error: `Drive API ${res.status}` };
-                    }
-
-                    const data = await res.json();
-                    if (data.files) allFiles = [...allFiles, ...data.files];
-                    nextPageToken = data.nextPageToken;
-                } catch (e) {
-                    console.error('[Sync] Failed to list files:', e);
-                    return { success: false, processedCount: 0, failures: 1, error: "List Files Failed" };
-                }
-            } while (nextPageToken);
-
-            // 2. Filter: Ignore already processed events
-            const processedIdsStr = await AsyncStorage.getItem(PROCESSED_EVENTS_KEY);
-            const processedIds = processedIdsStr ? JSON.parse(processedIdsStr) : [];
-            const processedSet = new Set(processedIds);
-
-            updateStatus(`Found ${allFiles.length} files total. Filtering...`);
-
-            // Sort by filename 
-            allFiles.sort((a, b) => a.name.localeCompare(b.name));
-
-            // 3. Download and Apply Events
-            const filesToProcess = allFiles.filter(f => {
-                const parts = f.name.replace('.json', '').split('_');
-                // Pattern: event_TIMESTAMP_TYPE_EVENTID
-                // If it doesn't match roughly, might not handle well, but let's try extracting last part
-                const probableEventId = parts[parts.length - 1];
-                return !processedSet.has(probableEventId);
-            });
-
-            if (filesToProcess.length === 0) {
-                updateStatus('Cloud is already up to date.');
-                return { success: true, processedCount: 0, failures: 0 };
-            }
-
-            updateStatus(`${filesToProcess.length} new events found.`);
-
-            // Optimization: Fetch event contents in parallel batches
-            const BATCH_SIZE = 50; // Increased from 10 to significantly speed up sync
-            let processedCount = 0;
-            let failures = 0;
-
-            const startTime = Date.now();
-
-            for (let i = 0; i < filesToProcess.length; i += BATCH_SIZE) {
-                const batch = filesToProcess.slice(i, i + BATCH_SIZE);
-
-                // Calculate granular progress for this segment (mapping from ~0.7 to 0.9 range)
-                const segmentProgress = i / filesToProcess.length;
-                const overallProgress = 0.65 + (segmentProgress * 0.25); // Range 0.65 to 0.9
-
-                // Re-fetch token once per batch to ensure it's fresh and avoid redundant calls in the inner loop
-                const currentToken = await getAccessToken();
-                if (!currentToken) throw new Error("Token expired or missing");
-
-                // Estimate time remaining
-                if (i > 0) {
-                    const elapsed = Date.now() - startTime;
-                    const msPerEvent = elapsed / i;
-                    const remaining = filesToProcess.length - i;
-                    const estMs = remaining * msPerEvent;
-                    const estMin = Math.floor(estMs / 60000);
-                    const estSec = Math.round((estMs % 60000) / 1000);
-                    let timeStr = estMin > 0 ? `${estMin}m ${estSec}s` : `${estSec}s`;
-                    const currentBatch = Math.floor(i / BATCH_SIZE) + 1;
-                    const totalBatches = Math.ceil(filesToProcess.length / BATCH_SIZE);
-                    const msg = `Syncing batch ${currentBatch} of ${totalBatches}... (Est. time: ${timeStr})`;
-                    if (updateStatus) updateStatus(msg, overallProgress);
-                } else {
-                    if (updateStatus) updateStatus(`Starting data download...`, 0.65);
-                }
-
-                const envelopes = await Promise.all(batch.map(async (file) => {
-                    let attempts = 0;
-                    while (attempts < 3) {
-                        try {
-                            const contentRes = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
-                                headers: { Authorization: `Bearer ${currentToken}` }
-                            });
-
-                            if (!contentRes.ok) {
-                                const errorText = await contentRes.text();
-                                throw new Error(`HTTP ${contentRes.status}: ${errorText.substring(0, 50)}`);
-                            }
-
-                            const text = await contentRes.text();
-                            if (!text || text.trim() === "") {
-                                console.warn(`[Sync] Empty content for ${file.name}`);
-                                return null;
-                            }
-
-                            // Robust Cleaning: Strip MIME headers if they were accidentally saved in the file content
-                            let cleanText = text.trim();
-                            if (cleanText.toLowerCase().includes('content-type:')) {
-                                console.log(`[Sync] Found MIME headers in ${file.name}, attempts to extract body...`);
-                                // Headers end with double newline. The body follows the headers.
-                                const parts = cleanText.split(/\r?\n\r?\n/);
-                                if (parts.length > 1) {
-                                    // The part after headers is usually the body. 
-                                    // Find the first part that is NOT a header.
-                                    for (let part of parts) {
-                                        const trimmed = part.trim();
-                                        if (trimmed.toLowerCase().includes('content-type:')) continue;
-                                        if (trimmed.length > 0) {
-                                            cleanText = trimmed;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-
-                            try {
-                                return JSON.parse(cleanText);
-                            } catch (jsonError) {
-                                if (cleanText.startsWith('U2FsdGVkX1')) {
-                                    // Silently skip legacy encrypted events
-                                    return null;
-                                }
-                                console.error(`[Sync] JSON Parse Error for ${file.name}. Content starts with: "${cleanText.substring(0, 100)}"`);
-                                throw jsonError;
-                            }
-                        } catch (e) {
-                            attempts++;
-                            console.warn(`[Sync] Download attempt ${attempts} failed for ${file.name}: ${e.message}`);
-                            if (attempts >= 3) {
-                                console.error(`[Sync] Failed to download event ${file.name} after 3 attempts.`);
-                                return null;
-                            }
-                            // Exponential backoff
-                            await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempts - 1)));
-                        }
-                    }
-                    return null;
-                }));
-
-                // Apply batch sequentially to ensure order
-                for (let j = 0; j < envelopes.length; j++) {
-                    const envelope = envelopes[j];
-                    if (!envelope) {
-                        failures++;
-                        continue;
-                    }
-
-                    if (processedSet.has(envelope.eventId)) continue;
-
-                    try {
-                        await this.applyEvent(envelope);
-                        processedIds.push(envelope.eventId);
-                        processedSet.add(envelope.eventId);
-                        processedCount++;
-                    } catch (applyError) {
-                        console.error(`[Sync] Failed to apply event ${envelope.eventId}:`, applyError.message);
-                        failures++;
-                    }
-                }
-
-                // Save progress aggressively
-                await AsyncStorage.setItem(PROCESSED_EVENTS_KEY, JSON.stringify(processedIds));
-            }
-
-            await AsyncStorage.setItem(LAST_SYNCED_KEY, new Date().toISOString());
-            const finalMsg = `Sync Complete! Applied ${processedCount} new events. ${failures > 0 ? `(${failures} failed)` : ''}`;
-            updateStatus(finalMsg);
-
-            return {
-                success: failures === 0,
-                processedCount,
-                failures
-            };
-
-        } catch (error) {
-            console.error('[Sync] Sync Down Error:', error);
-            return { success: false, processedCount: 0, failures: 1, error: error.message };
-        }
+        return this.syncDownFromMongo(onProgress);
     },
 
     /**
@@ -332,9 +328,19 @@ export const SyncService = {
     async resetSyncState() {
         try {
             console.log('[Sync] Wiping local data for full re-sync...');
-            await clearDatabase();
+            if (await this.isMongoMigrationComplete()) {
+                const stateResponse = await API.get('/sync/state');
+                await restoreMongoSnapshotToLocal(stateResponse.data.snapshot);
+                if (stateResponse.data.migratedAt) {
+                    await AsyncStorage.setItem(LAST_SYNCED_KEY, stateResponse.data.migratedAt);
+                }
+            } else {
+                await clearDatabase();
+            }
             await AsyncStorage.removeItem(PROCESSED_EVENTS_KEY);
-            await AsyncStorage.removeItem(LAST_SYNCED_KEY);
+            if (!(await this.isMongoMigrationComplete())) {
+                await AsyncStorage.removeItem(LAST_SYNCED_KEY);
+            }
             console.log('[Sync] Sync State Reset Successfully');
             return true;
         } catch (e) {
@@ -608,6 +614,8 @@ export const SyncService = {
                 } else {
                     db.runSync(`UPDATE products SET stock = ? WHERE id = ?`, [payload.stock, payload.id]);
                 }
+            } else if (type === EventTypes.SETTINGS_UPDATED) {
+                await AsyncStorage.setItem('app_settings', JSON.stringify(payload.settings || {}));
             }
         } catch (e) {
             console.error(`[Sync] Apply Event Error (${type}):`, e);
@@ -633,40 +641,34 @@ export const SyncService = {
     },
 
     async getPendingQueueLength() {
-        try {
-            const queueStr = await AsyncStorage.getItem(PENDING_UPLOAD_QUEUE_KEY);
-            const queue = queueStr ? JSON.parse(queueStr) : [];
-            return queue.length;
-        } catch (e) {
-            return 0;
-        }
+        const queueStr = await AsyncStorage.getItem(PENDING_UPLOAD_QUEUE_KEY);
+        const queue = queueStr ? JSON.parse(queueStr) : [];
+        return queue.length;
     },
 
     async retryQueue() {
+        return serializeQueueWork(() => this.retryPendingQueue());
+    },
+
+    async retryPendingQueue() {
         const queueStr = await AsyncStorage.getItem(PENDING_UPLOAD_QUEUE_KEY);
         const queue = queueStr ? JSON.parse(queueStr) : [];
         if (queue.length === 0) return;
 
+        if (!(await this.isMongoMigrationComplete())) {
+            console.warn('[Sync] Cannot retry queued events before MongoDB initialization');
+            return;
+        }
+
         console.log(`[Sync] Retrying ${queue.length} pending events...`);
-        try {
-            const accessToken = await getAccessToken();
-            if (!accessToken) return;
-
-            const folderId = await this.getEventsFolderId(accessToken);
-            // Copy array to avoid mutation issues during iteration
-            const currentQueue = [...queue];
-
-            for (const item of currentQueue) {
-                try {
-                    await uploadFileToFolder(accessToken, folderId, item.fileName, JSON.stringify(item.content));
-                    await this.removeFromQueue(item.content.eventId);
-                    console.log(`[Sync] Retried & Uploaded: ${item.fileName}`);
-                } catch (e) {
-                    console.log(`[Sync] Retry failed for ${item.fileName}`);
-                }
+        for (const item of [...queue]) {
+            try {
+                await API.post('/sync/events', item.content);
+                await this.removeFromQueue(item.content.eventId);
+            } catch (error) {
+                console.warn(`[Sync] MongoDB retry failed for ${item.fileName}: ${error.message}`);
+                break;
             }
-        } catch (e) {
-            console.log("[Sync] Retry loop aborted (Network?)", e);
         }
     }
 };

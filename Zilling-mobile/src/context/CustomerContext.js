@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { db } from '../services/database'; // Import the db instance
 import { triggerAutoSave } from '../services/autosaveService';
-import services from '../services/api';
 
 const CustomerContext = createContext();
 export const useCustomers = () => useContext(CustomerContext);
@@ -51,9 +50,6 @@ export const CustomerProvider = ({ children }) => {
             try {
                 const { SyncService, EventTypes } = require('../services/OneWaySyncService');
                 SyncService.createAndUploadEvent(EventTypes.CUSTOMER_CREATED, newCustomer);
-
-                // [Sync to MongoDB]
-                services.customers.add(newCustomer).catch(err => console.log('MongoDB Customer Sync Error:', err.message));
             } catch (syncErr) {
                 console.log('Sync Trigger Error (Customer):', syncErr);
             }
@@ -109,9 +105,6 @@ export const CustomerProvider = ({ children }) => {
                 const { SyncService, EventTypes } = require('../services/OneWaySyncService');
                 const updatedCustomer = { ...data, id, name, tags, address, amountPaid, updated_at: timestamp };
                 SyncService.createAndUploadEvent(EventTypes.CUSTOMER_UPDATED, updatedCustomer);
-
-                // [Sync to MongoDB]
-                services.customers.update(id, updatedCustomer).catch(err => console.log('MongoDB Customer Update Error:', err.message));
             } catch (e) {
                 console.log('Sync Update Customer Error:', e);
             }
@@ -133,9 +126,6 @@ export const CustomerProvider = ({ children }) => {
             try {
                 const { SyncService, EventTypes } = require('../services/OneWaySyncService');
                 SyncService.createAndUploadEvent(EventTypes.CUSTOMER_DELETED, { id });
-
-                // [Sync to MongoDB]
-                services.customers.delete(id).catch(err => console.log('MongoDB Customer Delete Error:', err.message));
             } catch (e) {
                 console.log('Sync Delete Customer Error:', e);
             }

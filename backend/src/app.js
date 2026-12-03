@@ -13,6 +13,7 @@ const invoiceRoutes = require('./routes/invoiceRoutes');
 const expenseRoutes = require('./routes/expenseRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const settingsRoutes = require('./routes/settingsRoutes');
+const syncRoutes = require('./routes/syncRoutes');
 
 const app = express();
 
@@ -25,15 +26,9 @@ app.use(cors({
     optionsSuccessStatus: 200
 }));
 
-// Security Middleware for Google Login
-app.use((req, res, next) => {
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-    next();
-});
-
 // app.options('*', cors()); // Enable pre-flight for all routes
 app.use(helmet());
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 
 // Serve static files from uploads directory with CORS
@@ -55,6 +50,7 @@ app.use('/invoices', invoiceRoutes);
 app.use('/expenses', expenseRoutes);
 app.use('/reports', reportRoutes);
 app.use('/settings', settingsRoutes);
+app.use('/sync', syncRoutes);
 
 // Error Handling
 app.use(notFound);
